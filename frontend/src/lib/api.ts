@@ -14,6 +14,7 @@ export interface JobStatusResponse {
   completed_at: string | null;
   expires_at: string;
   queue_position: number | null;
+  error_message: string | null;
 }
 
 export interface JobSummary {

@@ -262,19 +262,24 @@ async def create_job_within_limit(
     expires_at: str,
     limit: int,
     window_hours: int,
-) -> bool:
-    """Insert a queued job unless the user is at the limit; the count and insert are atomic.
+) -> sqlite3.Row | None:
+    """Return the user's matching recent job, or insert a new one unless they're at the limit.
 
-    BEGIN IMMEDIATE takes SQLite's write lock before counting, so concurrent submissions
-    are serialized. The job and its ledger row are written together. Returns True when
-    inserted, False (nothing written) at the limit.
+    BEGIN IMMEDIATE takes SQLite's write lock before the duplicate lookup and the count, so
+    concurrent submissions are serialized and a double-click can't create two jobs. The job
+    and its ledger row are written together. Returns the existing or new job row, or None
+    (nothing written) at the limit. Duplicates are returned even at the limit.
     """
     now = _utcnow()
     await db.execute("BEGIN IMMEDIATE")
     try:
+        existing = await get_job_by_idempotency_key(db, idempotency_key, user_id)
+        if existing is not None:
+            await db.rollback()
+            return existing
         if await count_user_jobs_in_window(db, user_id, hours=window_hours) >= limit:
             await db.rollback()
-            return False
+            return None
         await _insert_job(
             db,
             job_id=job_id,
@@ -288,11 +293,12 @@ async def create_job_within_limit(
             "INSERT INTO job_submissions (user_id, submitted_at) VALUES (?, ?)",
             (user_id, now),
         )
+        job = await get_job(db, job_id, user_id)
         await db.commit()
     except BaseException:
         await db.rollback()
         raise
-    return True
+    return job
 
 
 async def update_job(db: aiosqlite.Connection, job_id: str, **fields: object) -> None:
@@ -302,6 +308,16 @@ async def update_job(db: aiosqlite.Connection, job_id: str, **fields: object) ->
     set_clause = ", ".join(f"{k} = ?" for k in fields)
     values = [*fields.values(), job_id]
     await db.execute(f"UPDATE jobs SET {set_clause} WHERE job_id = ?", values)
+    await db.commit()
+
+
+async def fail_orphaned_running_jobs(db: aiosqlite.Connection, message: str) -> None:
+    """Mark every 'running' job failed. Only safe while the single worker is between jobs."""
+    await db.execute(
+        "UPDATE jobs SET status = 'failed', completed_at = ?, error_message = ? "
+        "WHERE status = 'running'",
+        (_utcnow(), message),
+    )
     await db.commit()
 
 

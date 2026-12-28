@@ -24,11 +24,11 @@ from api.database import (
     create_job_within_limit,
     get_db,
     get_job,
-    get_job_by_idempotency_key,
     get_queue_position,
     list_user_jobs,
 )
 from api.middleware.rate_limit import RATE_LIMIT_WINDOW_HOURS, rate_limit_exceeded
+from api.worker import ORPHANED_JOB_MESSAGE, TIMEOUT_MESSAGE_PREFIX
 from focus_group.models.config import SessionConfig
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 _JOB_RETENTION_DAYS = 30
+_TIMEOUT_MESSAGE = (
+    "The simulation took too long and was stopped. Try fewer participants or questions."
+)
+_GENERIC_FAILURE_MESSAGE = "The simulation failed because of a server error. Please try again."
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +75,7 @@ class JobStatusResponse(BaseModel):
     completed_at: str | None
     expires_at: str
     queue_position: int | None
+    error_message: str | None = None
 
 
 class JobSummary(BaseModel):
@@ -100,6 +105,22 @@ def _serialize_config(config: SessionConfig) -> str:
     return json.dumps(data)
 
 
+def _public_error_message(row: aiosqlite.Row) -> str | None:
+    """Explain a failure without returning the stored text.
+
+    The jobs.error_message column holds raw exception text, which can include internal
+    addresses or provider output, so only known causes are named.
+    """
+    if row["status"] != "failed":
+        return None
+    stored = row["error_message"] or ""
+    if stored.startswith(TIMEOUT_MESSAGE_PREFIX):
+        return _TIMEOUT_MESSAGE
+    if stored == ORPHANED_JOB_MESSAGE:
+        return ORPHANED_JOB_MESSAGE
+    return _GENERIC_FAILURE_MESSAGE
+
+
 @router.post("", status_code=202, response_model=JobSubmitResponse)
 async def submit_job(
     body: JobSubmitRequest,
@@ -111,24 +132,10 @@ async def submit_job(
     config_json = _serialize_config(body.config)
     idempotency_key = hashlib.sha256(f"{user_id}:{config_json}".encode()).hexdigest()
 
-    existing = await get_job_by_idempotency_key(db, idempotency_key, user_id)
-    if existing is not None:
-        position = (
-            await get_queue_position(db, existing["job_id"])
-            if existing["status"] == "queued"
-            else None
-        )
-        return JobSubmitResponse(
-            job_id=existing["job_id"],
-            status=existing["status"],
-            estimated_position=position,
-        )
-
-    job_id = str(uuid4())
     expires_at = (datetime.now(timezone.utc) + timedelta(days=_JOB_RETENTION_DAYS)).isoformat()
-    created = await create_job_within_limit(
+    job = await create_job_within_limit(
         db,
-        job_id=job_id,
+        job_id=str(uuid4()),
         user_id=user_id,
         config_json=config_json,
         idempotency_key=idempotency_key,
@@ -136,10 +143,13 @@ async def submit_job(
         limit=settings.MAX_JOBS_PER_HOUR,
         window_hours=RATE_LIMIT_WINDOW_HOURS,
     )
-    if not created:
+    if job is None:
         raise rate_limit_exceeded(settings)
-    position = await get_queue_position(db, job_id)
-    return JobSubmitResponse(job_id=job_id, status="queued", estimated_position=position)
+    # May be an existing job: the same config within 10 minutes is a duplicate, not a new run.
+    position = await get_queue_position(db, job["job_id"]) if job["status"] == "queued" else None
+    return JobSubmitResponse(
+        job_id=job["job_id"], status=job["status"], estimated_position=position
+    )
 
 
 @router.get("/{job_id}/status", response_model=JobStatusResponse)
@@ -166,6 +176,7 @@ async def get_job_status(
         completed_at=row["completed_at"],
         expires_at=row["expires_at"],
         queue_position=position,
+        error_message=_public_error_message(row),
     )
 
 

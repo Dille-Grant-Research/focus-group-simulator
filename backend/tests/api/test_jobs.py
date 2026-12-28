@@ -18,6 +18,7 @@ from httpx import AsyncClient
 from api import database
 from api.config import get_settings
 from api.database import delete_expired_jobs, get_db, get_job, update_job
+from api.worker import ORPHANED_JOB_MESSAGE
 from focus_group.models.config import (
     MAX_DEMOGRAPHIC_CHARS,
     MAX_PARTICIPANT_NAME_CHARS,
@@ -718,3 +719,57 @@ async def test_text_fields_at_exact_cap_are_accepted(client: AsyncClient) -> Non
     resp = await client.post("/api/v1/jobs", json=body, headers=session_headers(_TEST_USER_A))
 
     assert resp.status_code == 202
+
+
+# ---------------------------------------------------------------------------
+# Double-click race and failure reason
+# ---------------------------------------------------------------------------
+
+
+async def test_concurrent_identical_submissions_create_one_job(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_count_barrier(monkeypatch, 2)
+    responses = await asyncio.gather(
+        *(
+            client.post(
+                "/api/v1/jobs",
+                json=_config(session_name="double-click"),
+                headers=session_headers(_TEST_USER_A),
+            )
+            for _ in range(2)
+        )
+    )
+
+    assert [r.status_code for r in responses] == [202, 202]
+    assert len({r.json()["job_id"] for r in responses}) == 1
+    async with get_db(get_settings().DB_PATH) as db:
+        for table in ("jobs", "job_submissions"):
+            cursor = await db.execute(f"SELECT COUNT(*) FROM {table}")
+            assert (await cursor.fetchone())[0] == 1, table
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("Job timed out after 600s (JOB_TIMEOUT_SECONDS)", "took too long"),
+        (ORPHANED_JOB_MESSAGE, ORPHANED_JOB_MESSAGE),
+        ("Cannot connect to API at http://internal-host:1234. Error: boom", "server error"),
+        (None, "server error"),
+    ],
+)
+async def test_status_explains_failure_without_raw_error(
+    client: AsyncClient, stored: str | None, expected: str
+) -> None:
+    headers = session_headers(_TEST_USER_A)
+    resp = await client.post("/api/v1/jobs", json=_config(session_name="fails"), headers=headers)
+    job_id = resp.json()["job_id"]
+    status_url = f"/api/v1/jobs/{job_id}/status"
+    assert (await client.get(status_url, headers=headers)).json()["error_message"] is None
+
+    async with get_db(get_settings().DB_PATH) as db:
+        await update_job(db, job_id, status="failed", error_message=stored)
+
+    message = (await client.get(status_url, headers=headers)).json()["error_message"]
+    assert expected in message
+    assert "internal-host" not in message

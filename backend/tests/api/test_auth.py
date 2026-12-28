@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 from httpx import AsyncClient
 
+from api.config import get_settings
 from tests.api.helpers import (
     _TEST_USER_A,
     _TEST_USER_B,
@@ -335,3 +336,44 @@ async def test_health_is_exempt_from_auth(client: AsyncClient, monkeypatch) -> N
     resp = await client.get("/health")
     assert resp.status_code in (200, 503)  # not 401
     assert "error" not in resp.json() or resp.json().get("error", {}).get("code") != "UNAUTHENTICATED"
+
+
+# ---------------------------------------------------------------------------
+# Secure flag (Safari drops Secure cookies on http://localhost)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("redirect_uri", "expect_secure"),
+    [
+        ("http://localhost:8000/api/v1/auth/callback", False),
+        ("http://127.0.0.1:8000/api/v1/auth/callback", False),
+        ("https://localhost:8443/api/v1/auth/callback", True),
+        ("https://focusgroup.example.edu/api/v1/auth/callback", True),
+        ("http://focusgroup.example.edu/api/v1/auth/callback", True),
+    ],
+)
+async def test_cookies_are_secure_except_on_local_http(
+    client: AsyncClient,
+    mock_msal: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    redirect_uri: str,
+    expect_secure: bool,
+) -> None:
+    monkeypatch.setenv("ENTRA_REDIRECT_URI", redirect_uri)
+    get_settings.cache_clear()
+
+    login = await client.get("/api/v1/auth/login", follow_redirects=False)
+    callback = await client.get(
+        "/api/v1/auth/callback?code=x&state=abc",
+        headers=cookie_header({"oauth_flow": make_flow_cookie(_MOCK_FLOW)}),
+        follow_redirects=False,
+    )
+
+    flow_cookie = login.headers["set-cookie"]
+    session_cookie = next(
+        c for c in callback.headers.get_list("set-cookie") if c.startswith("session=")
+    )
+    for cookie in (flow_cookie, session_cookie):
+        assert ("; secure" in cookie.lower()) is expect_secure
+        assert "httponly" in cookie.lower()

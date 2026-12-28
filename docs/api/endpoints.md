@@ -119,7 +119,8 @@ Cookie: session=<value>
   "started_at": null,
   "completed_at": null,
   "expires_at": "2026-06-01T14:00:00Z",
-  "queue_position": 2
+  "queue_position": 2,
+  "error_message": null
 }
 ```
 
@@ -133,7 +134,8 @@ Cookie: session=<value>
   "started_at": "2026-05-02T14:01:30Z",
   "completed_at": null,
   "expires_at": "2026-06-01T14:00:00Z",
-  "queue_position": null
+  "queue_position": null,
+  "error_message": null
 }
 ```
 
@@ -147,7 +149,8 @@ Cookie: session=<value>
   "started_at": "2026-05-02T14:01:30Z",
   "completed_at": "2026-05-02T14:07:45Z",
   "expires_at": "2026-06-01T14:00:00Z",
-  "queue_position": null
+  "queue_position": null,
+  "error_message": null
 }
 ```
 
@@ -160,6 +163,7 @@ Cookie: session=<value>
 | `completed_at` | string or null | ISO 8601 timestamp — when the job finished, set for both `completed` and `failed`; null while `queued` or `running` |
 | `expires_at` | string | ISO 8601 timestamp — job and result deleted after this date (30 days) |
 | `queue_position` | integer or null | Position in the queue if `queued`; null otherwise |
+| `error_message` | string or null | User-safe reason if `failed`; null otherwise. Full details are only in the server logs and database |
 
 #### Error Cases
 

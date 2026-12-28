@@ -102,7 +102,7 @@ After a successful login, the backend sets a single `session` cookie:
 | Name | `session` |
 | Contents | Cryptographically signed payload containing `user_id` |
 | `HttpOnly` | Yes — JavaScript cannot read it |
-| `Secure` | Yes — HTTPS only |
+| `Secure` | Yes, except when `ENTRA_REDIRECT_URI` is `http://localhost` (local development, where Safari drops `Secure` cookies) |
 | `SameSite` | `Lax` — sent on same-site requests and top-level cross-site navigations (GET) |
 | `Path` | `/` — sent on all requests to the backend |
 | Max age | `SESSION_MAX_AGE_HOURS` (default 12 hours, 43,200 seconds) |
