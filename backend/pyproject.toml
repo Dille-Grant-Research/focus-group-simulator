@@ -7,7 +7,7 @@ name = "focus-group-simulator-backend"
 version = "0.1.0"
 description = "FastAPI backend for the AI focus group simulator"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = {text = "All rights reserved. See LICENSE in the repository root."}
 authors = [
     {name = "Focus Group Team"}
 ]

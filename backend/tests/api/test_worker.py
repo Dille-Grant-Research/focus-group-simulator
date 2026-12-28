@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 
 import pytest
 from httpx import AsyncClient
@@ -307,3 +308,62 @@ async def test_unknown_group_dynamic_rejected(client: AsyncClient) -> None:
     resp = await client.post("/api/v1/jobs", json=body, headers=session_headers(_TEST_USER_A))
 
     assert resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Worker survives database errors
+# ---------------------------------------------------------------------------
+
+
+def _fail_once(monkeypatch: pytest.MonkeyPatch, name: str, should_fail=lambda kwargs: True) -> list:
+    """Make api.worker.<name> raise 'database is locked' on its first matching call."""
+    import api.worker as worker
+
+    original = getattr(worker, name)
+    failures: list[str] = []
+
+    async def flaky(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if not failures and should_fail(kwargs):
+            failures.append(name)
+            raise sqlite3.OperationalError("database is locked")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(worker, name, flaky)
+    monkeypatch.setattr(worker, "_ERROR_BACKOFF_SECONDS", _FAST_POLL_SECONDS)
+    return failures
+
+
+async def test_worker_survives_error_while_recording_failure(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stuck job ends up failed, and the worker still runs the next one."""
+    _install_fakes(monkeypatch)
+    failures = _fail_once(
+        monkeypatch, "update_job", lambda kwargs: kwargs.get("status") == "failed"
+    )
+    await _insert_job("job-stuck", _INVALID_CONFIG_JSON)
+    await _insert_job("job-next", _VALID_CONFIG_JSON)
+
+    assert (await _run_worker_until("job-next", _TERMINAL))["status"] == "completed"
+
+    assert failures
+    async with get_db(get_settings().DB_PATH) as db:
+        cursor = await db.execute("SELECT * FROM jobs WHERE job_id = 'job-stuck'")
+        stuck = await cursor.fetchone()
+    assert stuck["status"] == "failed"
+    assert stuck["error_message"]
+    assert stuck["completed_at"]
+
+
+@pytest.mark.parametrize("name", ["delete_expired_jobs", "get_next_queued_job"])
+async def test_worker_survives_db_error_between_jobs(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _install_fakes(monkeypatch)
+    failures = _fail_once(monkeypatch, name)
+    await _insert_job("job-after-error", _VALID_CONFIG_JSON)
+
+    row = await _run_worker_until("job-after-error", _TERMINAL)
+
+    assert failures
+    assert row["status"] == "completed"

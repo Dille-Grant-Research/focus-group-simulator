@@ -29,8 +29,9 @@ DEFAULT_SESSION_MAX_AGE_HOURS = 12
 SECONDS_PER_HOUR = 3600
 # Server-chosen seeds stay in the signed 32-bit range every backend accepts.
 _SEED_UPPER_BOUND = 2**31 - 1
-# Hosts for which DEV_AUTH_BYPASS may be enabled (matched against the redirect URI host).
-_DEV_BYPASS_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+# Local hosts, matched against the redirect URI host. Only these may enable DEV_AUTH_BYPASS
+# or use non-Secure cookies (and the latter only over http).
+_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 SUPPORTED_LLM_PROVIDERS = (LLMProviderType.OLLAMA, LLMProviderType.OPENAI)
 
 
@@ -97,6 +98,12 @@ class Settings(BaseSettings):
         return self.SESSION_MAX_AGE_HOURS * SECONDS_PER_HOUR
 
     @property
+    def cookie_secure(self) -> bool:
+        """Secure cookies everywhere except plain-http localhost, where Safari drops them."""
+        redirect = urlparse(self.ENTRA_REDIRECT_URI)
+        return not (redirect.scheme == "http" and redirect.hostname in _LOCAL_HOSTS)
+
+    @property
     def cors_origins_list(self) -> list[str]:
         if not self.CORS_ORIGINS:
             return []
@@ -120,7 +127,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _check_dev_bypass_host(self) -> "Settings":
         host = urlparse(self.ENTRA_REDIRECT_URI).hostname
-        if self.DEV_AUTH_BYPASS and host not in _DEV_BYPASS_HOSTS:
+        if self.DEV_AUTH_BYPASS and host not in _LOCAL_HOSTS:
             raise ValueError(
                 "DEV_AUTH_BYPASS=true is only allowed when ENTRA_REDIRECT_URI points at "
                 "localhost. Set DEV_AUTH_BYPASS=false for this environment."

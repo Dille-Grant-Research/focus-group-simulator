@@ -40,7 +40,7 @@ async def login(settings: Settings = Depends(get_settings)) -> Response:
         key="oauth_flow",
         value=signed_flow,
         httponly=True,
-        secure=True,
+        secure=settings.cookie_secure,
         samesite="lax",  # "strict" would drop the cookie on the Entra callback redirect
         max_age=600,
         path="/api/v1/auth",  # scoped to /auth only — not sent on API calls
@@ -82,7 +82,7 @@ async def callback(
         key="session",
         value=session_value,
         httponly=True,
-        secure=True,
+        secure=settings.cookie_secure,
         samesite="lax",
         max_age=settings.session_max_age_seconds,
         path="/",

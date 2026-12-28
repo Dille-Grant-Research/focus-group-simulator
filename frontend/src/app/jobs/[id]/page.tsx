@@ -231,6 +231,7 @@ function StatusContent({
     return (
       <div className="border border-destructive/30 bg-destructive/10 text-destructive rounded px-4 py-3 text-sm">
         <p className="font-medium">Simulation failed.</p>
+        {status.error_message && <p className="mt-1 break-words">{status.error_message}</p>}
         <p className="text-xs mt-1 opacity-80">
           Check your configuration and try again. Contact the research team if the problem persists.
         </p>
